@@ -1,0 +1,59 @@
+name: motion-studio
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # backup starter only: the poller long-polls Telegram for ~5.5 h and re-dispatches itself
+  workflow_dispatch:
+
+concurrency:
+  # exactly one Telegram poller at a time (a newer start waits in the queue)
+  group: motion-studio
+  cancel-in-progress: false
+permissions:
+  contents: write
+  actions: write
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      CLAIM_CODE: ${{ secrets.CLAIM_CODE }}
+      ALLOWED_CHAT_IDS: ${{ secrets.ALLOWED_CHAT_IDS }}
+      STORE_KEY: ${{ secrets.STORE_KEY }}
+      STORE_DIR: ${{ github.workspace }}/store
+      POLL_MINUTES: "330"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load state (data branch)
+        run: |
+          git fetch origin data:data 2>/dev/null && git worktree add store data || { mkdir -p store; echo "no data branch yet"; }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg fonts-dejavu-core >/dev/null
+          pip install -q -r requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Poll Telegram and render
+        run: python -m motionstudio.bot poll
+      - name: Save state
+        if: always()
+        run: |
+          cd store
+          [ -f state.json ] || [ -f state.json.enc ] || exit 0
+          if [ ! -d .git ] && [ ! -f .git ]; then
+            git init -q -b data && git remote add origin "$(git -C .. remote get-url origin)"
+            git -C .. config --get http.https://github.com/.extraheader >/dev/null && git config http.https://github.com/.extraheader "$(git -C .. config --get http.https://github.com/.extraheader)"
+          fi
+          git add -A && (git -c user.name="Motion Studio" -c user.email="hakunaonchain-sketch@users.noreply.github.com" commit -q -m "state update" || exit 0)
+          git push -q origin HEAD:data || (git pull -q --rebase origin data && git push -q origin HEAD:data)
+      - name: Hand over to the next poller
+        if: always() && github.ref == 'refs/heads/main'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh workflow run motion-studio.yml --repo "${{ github.repository }}" --ref main || echo "re-dispatch failed; the cron backup will start the next poller"
+      - name: Tell Telegram if it crashed
+        if: failure()
+        run: python -m motionstudio.bot fail

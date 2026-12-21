@@ -1,0 +1,55 @@
+{
+ "template": "story",
+ "aspect": "16:9",
+ "theme": "obsidian",
+ "title": "In 2008, a Vermont gas station attendant and janitor named Ronald Read quietly bought divi",
+ "source": "fallback",
+ "scenes": [
+  {
+   "type": "hook",
+   "kicker": "THE STORY",
+   "headline": "In 2008, a Vermont gas station attendant and janitor named Ronald Read quietly bought dividend stocks for decades",
+   "highlight": "Vermont",
+   "duration": 2.98
+  },
+  {
+   "type": "beat",
+   "text": "He never earned more than a modest wage.",
+   "highlight": "earned",
+   "duration": 3.39,
+   "index": 1,
+   "total": 4
+  },
+  {
+   "type": "beat",
+   "text": "He drove a used car and chopped his own firewood.",
+   "highlight": "firewood",
+   "duration": 3.91,
+   "index": 2,
+   "total": 4
+  },
+  {
+   "type": "beat",
+   "text": "When he died in 2014 at age 92, he left behind $8 million.",
+   "highlight": "92",
+   "duration": 4.65,
+   "index": 3,
+   "total": 4
+  },
+  {
+   "type": "beat",
+   "text": "He gave $6 million to his local hospital and library.",
+   "highlight": "$6M",
+   "duration": 3.91,
+   "index": 4,
+   "total": 4
+  },
+  {
+   "type": "punchline",
+   "text": "The lesson: time in the market beats trying to time the market.",
+   "highlight": "lesson",
+   "duration": 3.16
+  }
+ ],
+ "duration": 22.0
+}

@@ -1,0 +1,514 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  @font-face{font-family:'Inter';src:url('FONTDIR/Inter.ttf');font-weight:100 900}
+  @font-face{font-family:'Space Grotesk';src:url('FONTDIR/SpaceGrotesk.ttf');font-weight:300 700}
+  @font-face{font-family:'JetBrains Mono';src:url('FONTDIR/JetBrainsMono.ttf');font-weight:100 800}
+  @font-face{font-family:'Instrument Serif';src:url('FONTDIR/InstrumentSerif-Regular.ttf');font-weight:400}
+  @font-face{font-family:'Instrument Serif';src:url('FONTDIR/InstrumentSerif-Italic.ttf');font-weight:400;font-style:italic}
+  html,body{margin:0;padding:0;background:#000;overflow:hidden}
+  canvas{display:block}
+</style></head>
+<body><canvas id="c"></canvas>
+<script>
+const THEMES = {
+  obsidian: {bg0:'#07070a', bg1:'#16130c', fg:'#f7f2e6', muted:'#a89d86', accent:'#e2b955', accent2:'#f6dc92',
+             glow:'rgba(226,185,85,0.30)', grid:'rgba(226,185,85,0.055)', card:'rgba(255,255,255,0.035)',
+             line:'rgba(226,185,85,0.35)', neg:'#e06a55', display:'"Space Grotesk"', body:'"Inter"', mono:'"JetBrains Mono"',
+             serif:'"Instrument Serif"', light:false, hiText:'#0b0a06'},
+  terminal: {bg0:'#020604', bg1:'#062014', fg:'#e6ffee', muted:'#74a98a', accent:'#2dff8f', accent2:'#9dffc8',
+             glow:'rgba(45,255,143,0.26)', grid:'rgba(45,255,143,0.06)', card:'rgba(45,255,143,0.035)',
+             line:'rgba(45,255,143,0.35)', neg:'#ff5d6c', display:'"Space Grotesk"', body:'"Inter"', mono:'"JetBrains Mono"',
+             serif:'"Instrument Serif"', light:false, hiText:'#021007'},
+  editorial:{bg0:'#f4f0e8', bg1:'#e9e3d6', fg:'#111111', muted:'#6d675d', accent:'#d3371f', accent2:'#111111',
+             glow:'rgba(211,55,31,0.14)', grid:'rgba(17,17,17,0.055)', card:'rgba(17,17,17,0.035)',
+             line:'rgba(17,17,17,0.25)', neg:'#d3371f', display:'"Space Grotesk"', body:'"Inter"', mono:'"JetBrains Mono"',
+             serif:'"Instrument Serif"', light:true, hiText:'#ffffff'},
+};
+let SB=null, TH=THEMES.obsidian, W=1920, H=1080, VERT=false, U=1, cv, ctx, STARTS=[], TOTAL=0;
+
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const lerp=(a,b,t)=>a+(b-a)*t;
+const eo3=x=>{x=clamp(x);return 1-Math.pow(1-x,3)};
+const eo4=x=>{x=clamp(x);return 1-Math.pow(1-x,4)};
+const eo5=x=>{x=clamp(x);return 1-Math.pow(1-x,5)};
+const eio=x=>{x=clamp(x);return x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2};
+const eob=x=>{x=clamp(x);const c1=1.70158,c3=c1+1;return 1+c3*Math.pow(x-1,3)+c1*Math.pow(x-1,2)};
+const seg=(t,a,d)=>clamp((t-a)/d);
+
+function font(weight, size, fam){ ctx.font = weight+' '+Math.round(size)+'px '+fam; }
+function rgba(hex, a){
+  if(hex.startsWith('rgba')||hex.startsWith('rgb')) return hex;
+  const n=parseInt(hex.slice(1),16); return 'rgba('+((n>>16)&255)+','+((n>>8)&255)+','+(n&255)+','+a+')';
+}
+
+// ---------- text layout ----------
+function wrapWords(words, maxW){
+  const lines=[]; let cur=[]; let w=0;
+  const sp=ctx.measureText(' ').width;
+  for(const wd of words){
+    const ww=ctx.measureText(wd.text).width;
+    if(cur.length && w+sp+ww>maxW){ lines.push(cur); cur=[]; w=0; }
+    if(cur.length) w+=sp;
+    cur.push(Object.assign({},wd,{w:ww})); w+=ww;
+  }
+  if(cur.length) lines.push(cur);
+  return lines;
+}
+function toWords(text){ return String(text||'').split(/\s+/).filter(Boolean).map(t=>({text:t})); }
+function normTok(s){ return s.toLowerCase().replace(/[^a-z0-9$£€%.]/g,'').replace(/\.$/,''); }
+function markHighlight(words, highlight){
+  if(!highlight) return words;
+  const h=String(highlight).split(/\s+/).map(normTok).filter(Boolean);
+  if(!h.length) return words;
+  const toks=words.map(w=>normTok(w.text));
+  for(let i=0;i+h.length<=toks.length;i++){
+    let ok=true; for(let j=0;j<h.length;j++){ if(toks[i+j]!==h[j]){ok=false;break;} }
+    if(ok){ for(let j=0;j<h.length;j++) words[i+j].hi=true; return words; }
+  }
+  // loose: numeric highlight like $8M vs $8
+  const hn=h[0].replace(/[^0-9.]/g,'');
+  if(hn){ for(let i=0;i<toks.length;i++){ const tn=toks[i].replace(/[^0-9.]/g,''); if(tn && (tn===hn || tn.startsWith(hn))){ words[i].hi=true; return words; } } }
+  return words;
+}
+function fitText(text, maxW, maxLines, startSize, minSize, weight, fam, highlight){
+  let size=startSize;
+  while(true){
+    font(weight,size,fam);
+    const words=markHighlight(toWords(text), highlight);
+    const lines=wrapWords(words,maxW);
+    const widest=Math.max(...lines.map(l=>l.reduce((a,w)=>a+w.w,0)+ctx.measureText(' ').width*(l.length-1)));
+    if((lines.length<=maxLines && widest<=maxW) || size<=minSize) return {size, lines};
+    size-=2*U;
+  }
+}
+// kinetic word reveal. opts: align left|center, t local time, delay, stagger
+function drawKinetic(lines, x, y, size, lh, t, opts){
+  opts=opts||{};
+  const delay=opts.delay||0, stag=opts.stagger||0.055, dur=opts.dur||0.55;
+  const align=opts.align||'left';
+  const exit=opts.exit||0; // 0..1 exit progress
+  font(opts.weight||700, size, opts.fam||TH.display);
+  const sp=ctx.measureText(' ').width;
+  let idx=0;
+  ctx.textBaseline='alphabetic';
+  const rects=[];
+  lines.forEach((line,li)=>{
+    const lw=line.reduce((a,w)=>a+w.w,0)+sp*(line.length-1);
+    let cx = align==='center' ? x-lw/2 : x;
+    const by = y + li*lh;
+    line.forEach(wd=>{ rects.push({wd, x:cx, by, li}); cx += wd.w + sp; });
+  });
+  const total=rects.length;
+  const hiStart=delay+stag*total+0.2;
+  const hiP=eo4(seg(t,hiStart,0.45))*(1-exit);
+  if(opts.hiStyle!=='underline'){
+    rects.forEach(r=>{
+      if(!r.wd.hi || hiP<=0) return;
+      const padX=size*0.12, top=r.by-size*0.80, hgt=size*1.02;
+      ctx.save();
+      ctx.globalAlpha=(opts.alpha==null?1:opts.alpha)*(1-exit);
+      ctx.fillStyle=TH.accent;
+      roundRect(r.x-padX*0.6, top, (r.wd.w+padX*1.2)*hiP, hgt, size*0.10); ctx.fill();
+      ctx.restore();
+    });
+  } else if(hiP>0){
+    // underline: one continuous stroke per run of highlighted words on a line
+    let g=null; const groups=[];
+    rects.forEach(r=>{
+      if(r.wd.hi && g && g.li===r.li){ g.x2=r.x+r.wd.w; }
+      else if(r.wd.hi){ g={li:r.li,x1:r.x,x2:r.x+r.wd.w,by:r.by}; groups.push(g); }
+      else g=null;
+    });
+    groups.forEach(gp=>{
+      ctx.save(); ctx.globalAlpha=(opts.alpha==null?1:opts.alpha)*(1-exit);
+      ctx.fillStyle=TH.accent; ctx.fillRect(gp.x1, gp.by+size*0.14, (gp.x2-gp.x1)*hiP, size*0.07);
+      ctx.restore();
+    });
+  }
+  rects.forEach((r,i)=>{
+    const p=eo4(seg(t, delay+stag*i, dur));
+    if(p<=0) return;
+    const a=p*(1-exit)*(opts.alpha==null?1:opts.alpha);
+    const dy=(1-p)*size*0.55 - exit*size*0.35;
+    const inHi = r.wd.hi && hiP>0.6 && opts.hiStyle!=='underline';
+    ctx.save();
+    ctx.globalAlpha=a;
+    ctx.fillStyle = inHi ? TH.hiText : (r.wd.color || opts.color || TH.fg);
+    if(opts.blur!==false && p<1){ ctx.filter='blur('+((1-p)*size*0.08).toFixed(2)+'px)'; }
+    // clip-reveal from baseline
+    ctx.beginPath(); ctx.rect(r.x-size*0.2, r.by-size*1.25+ (opts.noclip? -size: 0), r.wd.w+size*0.4, size*1.75);
+    ctx.clip();
+    ctx.fillText(r.wd.text, r.x, r.by+dy);
+    ctx.restore();
+  });
+}
+function roundRect(x,y,w,h,r){
+  r=Math.min(r,Math.abs(w)/2,Math.abs(h)/2);
+  ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+}
+function blockHeight(lines, lh){ return (lines.length-1)*lh; }
+
+// ---------- background ----------
+function drawBackground(T){
+  const g=ctx.createRadialGradient(W*0.5, H*(VERT?0.38:0.42), 0, W*0.5, H*0.5, Math.max(W,H)*0.85);
+  g.addColorStop(0, TH.bg1); g.addColorStop(1, TH.bg0);
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  // drifting glow orb
+  const ox=W*(0.72+0.05*Math.sin(T*0.35)), oy=H*(0.22+0.04*Math.cos(T*0.27));
+  const og=ctx.createRadialGradient(ox,oy,0,ox,oy,Math.max(W,H)*0.45);
+  og.addColorStop(0, TH.glow); og.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle=og; ctx.fillRect(0,0,W,H);
+  const ox2=W*(0.18+0.04*Math.cos(T*0.23)), oy2=H*(0.85+0.03*Math.sin(T*0.31));
+  const og2=ctx.createRadialGradient(ox2,oy2,0,ox2,oy2,Math.max(W,H)*0.4);
+  og2.addColorStop(0, rgba(TH.accent, TH.light?0.06:0.10)); og2.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle=og2; ctx.fillRect(0,0,W,H);
+  // fine grid with slow drift
+  const step=72*U, off=(T*6*U)%step;
+  ctx.strokeStyle=TH.grid; ctx.lineWidth=1*U;
+  ctx.beginPath();
+  for(let x=-step+off;x<W+step;x+=step){ ctx.moveTo(x,0); ctx.lineTo(x,H); }
+  for(let y=-step+off*0.6;y<H+step;y+=step){ ctx.moveTo(0,y); ctx.lineTo(W,y); }
+  ctx.stroke();
+  // vignette
+  const v=ctx.createRadialGradient(W/2,H/2,Math.min(W,H)*0.35,W/2,H/2,Math.max(W,H)*0.75);
+  v.addColorStop(0,'rgba(0,0,0,0)'); v.addColorStop(1, TH.light?'rgba(60,50,30,0.16)':'rgba(0,0,0,0.55)');
+  ctx.fillStyle=v; ctx.fillRect(0,0,W,H);
+}
+
+function safeTop(){ return VERT ? 250*U : 70*U; }
+function safeBottom(){ return VERT ? 330*U : 70*U; }
+
+function drawChrome(T){
+  const m = VERT? 72*U : 84*U;
+  const top = VERT ? 190*U : 64*U;
+  // brand
+  const bp=eo3(seg(T,0.1,0.8));
+  ctx.save(); ctx.globalAlpha=bp*0.9;
+  font(600, 22*U, TH.mono);
+  ctx.fillStyle=TH.muted; ctx.textBaseline='middle';
+  const label = SB.brand || 'MOTION STUDIO';
+  ctx.fillText(label, m, top);
+  const lw=ctx.measureText(label).width;
+  ctx.fillStyle=TH.accent; ctx.beginPath(); ctx.arc(m+lw+18*U, top, 5*U, 0, Math.PI*2); ctx.fill();
+  // template tag right
+  const tag={story:'STORY BREAKDOWN',quote:'QUOTE',chart:'MARKET DATA',hook:'HOOK'}[SB.template]||'';
+  font(600, 22*U, TH.mono); ctx.textAlign='right';
+  ctx.fillText(tag, W-m, top); ctx.textAlign='left';
+  ctx.restore();
+  // progress bar
+  const by = VERT ? H-250*U : H-52*U;
+  const x0=m, x1=W-m;
+  ctx.save();
+  ctx.fillStyle=rgba(TH.fg,0.12); roundRect(x0, by, x1-x0, 5*U, 3*U); ctx.fill();
+  const p=clamp(T/TOTAL);
+  if(p>0){
+    const grd=ctx.createLinearGradient(x0,0,x1,0); grd.addColorStop(0,TH.accent); grd.addColorStop(1,TH.accent2);
+    ctx.fillStyle=grd; ctx.shadowColor=TH.accent; ctx.shadowBlur=TH.light?0:14*U;
+    roundRect(x0, by, (x1-x0)*p, 5*U, 3*U); ctx.fill();
+  }
+  // scene ticks
+  ctx.shadowBlur=0;
+  for(let i=1;i<STARTS.length;i++){ const tx=x0+(x1-x0)*(STARTS[i]/TOTAL); ctx.fillStyle=rgba(TH.fg,0.35); ctx.fillRect(tx-1*U, by-4*U, 2*U, 13*U); }
+  ctx.restore();
+}
+
+// ---------- scenes ----------
+function sceneAlphaExit(t, d){ return eio(seg(t, d-0.38, 0.38)); }
+
+function drawHook(sc, t, d, isLast){
+  const exit = isLast ? eio(seg(t, d-0.5, 0.5)) : sceneAlphaExit(t,d);
+  const cx = W/2;
+  const maxW = VERT ? W-150*U : W*0.78;
+  const fit = fitText(sc.headline, maxW, VERT?6:4, (VERT?118:112)*U, 56*U, 700, TH.display, sc.highlight);
+  const lh = fit.size*1.12;
+  const bh = blockHeight(fit.lines, lh);
+  const baseY = H/2 - bh/2 + fit.size*0.36 - (VERT? 40*U : 10*U);
+  // kicker pill
+  const kp = eob(seg(t, 0.05, 0.6));
+  if(kp>0){
+    ctx.save();
+    const ky = baseY - fit.size*1.05 - 58*U;
+    font(600, 26*U, TH.mono);
+    const kt = sc.kicker || 'THE STORY';
+    const kw = ctx.measureText(kt).width + 56*U, kh = 54*U;
+    ctx.globalAlpha = clamp(kp)*(1-exit);
+    ctx.translate(cx, ky); ctx.scale(lerp(0.8,1,clamp(kp)), lerp(0.8,1,clamp(kp)));
+    ctx.strokeStyle=TH.line; ctx.lineWidth=2*U; ctx.fillStyle=TH.card;
+    roundRect(-kw/2, -kh/2, kw, kh, kh/2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle=TH.accent; ctx.textAlign='center'; ctx.textBaseline='middle';
+    try{ ctx.letterSpacing=(4*U)+'px'; }catch(e){}
+    ctx.fillText(kt, 2*U, 1*U);
+    try{ ctx.letterSpacing='0px'; }catch(e){}
+    ctx.restore();
+  }
+  drawKinetic(fit.lines, cx, baseY, fit.size, lh, t, {align:'center', delay:0.25, stagger:0.07, dur:0.6, exit});
+  // accent rule under headline
+  const rp = eo4(seg(t, 0.9 + 0.05*sc.headline.split(' ').length, 0.7));
+  if(rp>0){
+    const ry = baseY + bh + fit.size*0.55;
+    const rw = (VERT? 220: 260)*U*rp;
+    ctx.save(); ctx.globalAlpha=(1-exit);
+    ctx.fillStyle=TH.accent; ctx.shadowColor=TH.accent; ctx.shadowBlur=TH.light?0:18*U;
+    roundRect(cx-rw/2, ry, rw, 6*U, 3*U); ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawBeat(sc, t, d, isLast){
+  const exit = isLast ? eio(seg(t, d-0.5, 0.5)) : sceneAlphaExit(t,d);
+  const m = VERT ? 90*U : 170*U;
+  const maxW = W - 2*m;
+  const fit = fitText(sc.text, maxW, VERT?8:4, (VERT?88:84)*U, 44*U, 600, TH.display, sc.highlight);
+  const lh = fit.size*1.2;
+  const bh = blockHeight(fit.lines, lh);
+  const baseY = H/2 - bh/2 + fit.size*0.35 + (VERT? 30*U : 20*U);
+  // index label + accent rule above the text
+  const ip = eo5(seg(t, 0.0, 0.6));
+  const ly = baseY - fit.size*1.05 - (VERT? 60*U : 50*U);
+  ctx.save();
+  ctx.globalAlpha = ip*(1-exit);
+  const num = String(sc.index||1).padStart(2,'0');
+  font(700, (VERT?64:56)*U, TH.display);
+  ctx.fillStyle=TH.accent; ctx.textBaseline='alphabetic';
+  ctx.fillText(num, m - (1-ip)*30*U, ly);
+  const nw = ctx.measureText(num).width;
+  font(600, 24*U, TH.mono); ctx.fillStyle=TH.muted;
+  ctx.fillText('/ ' + String(sc.total||1).padStart(2,'0'), m + nw + 14*U, ly - 2*U);
+  const rx = m + nw + 90*U;
+  ctx.fillStyle=rgba(TH.accent,0.45);
+  ctx.fillRect(rx, ly - 10*U, Math.max(0, (W - m - rx)) * ip, 2*U);
+  ctx.restore();
+  drawKinetic(fit.lines, m, baseY, fit.size, lh, t, {align:'left', delay:0.18, stagger:0.05, dur:0.5, exit, weight:600});
+}
+
+function drawPunch(sc, t, d, isLast){
+  const exit = isLast ? eio(seg(t, d-0.6, 0.6)) : sceneAlphaExit(t,d);
+  const cx=W/2;
+  if(!sc.text){ return; }
+  const fit = fitText(sc.text, VERT? W-160*U : W*0.74, VERT?6:4, (VERT?124:116)*U, 56*U, 400, TH.serif, sc.highlight);
+  const lh=fit.size*1.1;
+  const bh=blockHeight(fit.lines, lh);
+  const baseY = H/2 - bh/2 + fit.size*0.3;
+  // top small label
+  const lp=eo3(seg(t,0.05,0.6));
+  ctx.save(); ctx.globalAlpha=lp*(1-exit);
+  font(600, 26*U, TH.mono); ctx.fillStyle=TH.accent; ctx.textAlign='center';
+  try{ ctx.letterSpacing=(5*U)+'px'; }catch(e){}
+  ctx.fillText('THE TAKEAWAY', cx, baseY - fit.size*1.15);
+  try{ ctx.letterSpacing='0px'; }catch(e){}
+  ctx.restore();
+  drawKinetic(fit.lines, cx, baseY, fit.size, lh, t, {align:'center', delay:0.2, stagger:0.08, dur:0.6, exit, weight:400, fam:TH.serif, hiStyle:'underline'});
+}
+
+function drawQuote(sc, t, d){
+  const exit = eio(seg(t, d-0.6, 0.6));
+  const cx=W/2;
+  const left = VERT? 100*U : 220*U;
+  // giant quote mark
+  const qp = eob(seg(t, 0.0, 0.7));
+  ctx.save();
+  ctx.globalAlpha=clamp(qp)*(1-exit);
+  font(400, (VERT?420:440)*U, TH.serif);
+  ctx.fillStyle=rgba(TH.accent, TH.light?0.85:0.9);
+  ctx.textAlign='left';
+  ctx.fillText('“', left-20*U, (VERT? H*0.30 : H*0.33) + (1-clamp(qp))*30*U);
+  ctx.restore();
+  const fit = fitText(sc.quote, VERT? W-200*U : W-440*U, VERT?9:5, (VERT?92:84)*U, 42*U, 400, TH.serif, sc.highlight);
+  const lh=fit.size*1.16;
+  const bh=blockHeight(fit.lines, lh);
+  const baseY = VERT ? H*0.36 : H/2 - bh/2 + fit.size*0.1;
+  drawKinetic(fit.lines, left, baseY, fit.size, lh, t, {align:'left', delay:0.35, stagger:0.075, dur:0.55, exit, weight:400, fam:TH.serif, hiStyle:'underline'});
+  // speaker badge
+  if(sc.speaker){
+    const sp = eo4(seg(t, 0.35 + 0.075*sc.quote.split(' ').length + 0.5, 0.6));
+    if(sp>0){
+      const by = baseY + bh + fit.size*0.95;
+      ctx.save();
+      ctx.globalAlpha=sp*(1-exit);
+      const dx=(1-sp)*40*U;
+      font(600, 32*U, TH.body);
+      const name=sc.speaker.toUpperCase();
+      try{ ctx.letterSpacing=(3*U)+'px'; }catch(e){}
+      const tw=ctx.measureText(name).width;
+      ctx.fillStyle=TH.accent; ctx.fillRect(left-dx, by-30*U, 64*U*sp, 4*U);
+      ctx.fillStyle=TH.fg; ctx.textBaseline='middle';
+      ctx.fillText(name, left+84*U-dx, by-28*U);
+      try{ ctx.letterSpacing='0px'; }catch(e){}
+      ctx.restore();
+    }
+  }
+}
+
+function fmtVal(v, b){
+  const dec = b.decimals||0;
+  const s = Math.abs(v).toLocaleString('en-US',{minimumFractionDigits:dec, maximumFractionDigits:dec});
+  return (v<0?'-':'') + (b.prefix||'') + s + (b.suffix||'');
+}
+
+function drawChart(sc, t, d){
+  const exit = eio(seg(t, d-0.6, 0.6));
+  const m = VERT? 90*U : 150*U;
+  // title
+  const fit = fitText(sc.title, W-2*m, 2, (VERT?78:68)*U, 40*U, 700, TH.display, null);
+  const titleY = VERT? H*0.24 : 200*U;
+  drawKinetic(fit.lines, m, titleY, fit.size, fit.size*1.12, t, {align:'left', delay:0.1, stagger:0.05, exit, weight:700});
+  const bars = sc.bars;
+  if(sc.mode==='counter' || bars.length===1){
+    const b=bars[0];
+    const cp=eo4(seg(t,0.5,2.2));
+    const val=b.value*cp;
+    ctx.save();
+    ctx.globalAlpha=eo3(seg(t,0.4,0.5))*(1-exit);
+    const txt=fmtVal(val,b);
+    let size=(VERT?230:260)*U;
+    font(700,size,TH.display);
+    while(ctx.measureText(fmtVal(b.value,b)).width > W-2*m && size>60*U){ size-=6*U; font(700,size,TH.display); }
+    ctx.textAlign='center'; ctx.fillStyle=TH.accent;
+    ctx.shadowColor=TH.accent; ctx.shadowBlur=TH.light?0:40*U;
+    const cy=H*0.55;
+    ctx.fillText(txt, W/2, cy + (1-eo3(seg(t,0.4,0.6)))*40*U);
+    ctx.shadowBlur=0;
+    font(600,(VERT?44:40)*U,TH.body); ctx.fillStyle=TH.fg;
+    const lp=eo3(seg(t,1.0,0.6));
+    ctx.globalAlpha=lp*(1-exit);
+    ctx.fillText(b.label, W/2, cy+size*0.45);
+    ctx.restore();
+    return;
+  }
+  const maxAbs=Math.max(...bars.map(b=>Math.abs(b.value)), 1e-9);
+  const top = titleY + fit.lines.length*fit.size*1.12 + (VERT? 90*U : 60*U);
+  const bottom = VERT ? H-380*U : H-140*U;
+  const n=bars.length;
+  const slot=(bottom-top)/n;
+  const rowH=Math.min(slot*0.62, (VERT?110:84)*U);
+  const labelW = VERT ? 0 : 330*U;
+  const x0 = m + labelW;
+  const valW = (VERT? 0 : 250*U);
+  const x1 = W - m - valW;
+  const best = Math.max(...bars.map(b=>b.value));
+  bars.forEach((b,i)=>{
+    const st=0.55+i*0.18;
+    const p=eo4(seg(t, st, 1.3));
+    const ap=eo3(seg(t, st-0.2, 0.5));
+    if(ap<=0) return;
+    const yc = top + slot*i + slot/2;
+    const isBest = b.value===best && b.value>0;
+    ctx.save();
+    ctx.globalAlpha=ap*(1-exit);
+    // label
+    font(600, (VERT?38:34)*U, TH.body);
+    ctx.fillStyle=TH.fg; ctx.textBaseline='middle';
+    if(VERT){ ctx.fillText(b.label, m, yc - rowH/2 - 30*U); }
+    else { ctx.textAlign='right'; ctx.fillText(b.label, x0-32*U, yc); ctx.textAlign='left'; }
+    // track
+    const ty = VERT ? yc - rowH/2 + 6*U : yc-rowH/2;
+    const bx1 = VERT ? W-m : x1;
+    ctx.fillStyle=rgba(TH.fg,0.07); roundRect(x0, ty, bx1-x0, rowH, rowH*0.22); ctx.fill();
+    const frac=Math.abs(b.value)/maxAbs;
+    const bw=(bx1-x0)*frac*p;
+    if(bw>1){
+      const neg=b.value<0;
+      const grd=ctx.createLinearGradient(x0,0,bx1,0);
+      if(neg){ grd.addColorStop(0, TH.neg); grd.addColorStop(1, rgba(TH.neg,0.7)); }
+      else if(isBest){ grd.addColorStop(0, TH.accent); grd.addColorStop(1, TH.accent2); }
+      else { grd.addColorStop(0, rgba(TH.accent,0.55)); grd.addColorStop(1, rgba(TH.accent,0.85)); }
+      ctx.fillStyle=grd;
+      if(isBest && !TH.light){ ctx.shadowColor=TH.accent; ctx.shadowBlur=26*U; }
+      roundRect(x0, ty, Math.max(bw,rowH*0.3), rowH, rowH*0.22); ctx.fill();
+      ctx.shadowBlur=0;
+    }
+    // value
+    font(700, (VERT?40:38)*U, TH.mono);
+    ctx.fillStyle = isBest ? TH.accent : TH.fg;
+    const vt=fmtVal(b.value*p, b);
+    if(VERT){ ctx.textAlign='right'; ctx.fillText(vt, W-m, yc - rowH/2 - 30*U); ctx.textAlign='left'; }
+    else { ctx.fillText(vt, x1+30*U, yc); }
+    ctx.restore();
+  });
+}
+
+function drawBumper(sc, t, d){
+  const exit = eio(seg(t, d-0.45, 0.45));
+  const cx=W/2;
+  // expanding frame lines
+  const fp=eo5(seg(t,0.0,0.9));
+  const m=VERT?70*U:90*U;
+  ctx.save(); ctx.globalAlpha=fp*(1-exit)*0.9;
+  ctx.strokeStyle=TH.line; ctx.lineWidth=3*U;
+  const fw=(W-2*m)*fp, fh=(H-2*(VERT?300*U:m))*fp;
+  ctx.strokeRect(cx-fw/2, H/2-fh/2 - (VERT?40*U:0), fw, fh);
+  ctx.restore();
+  const fit = fitText(sc.headline, VERT? W-220*U : W*0.76, VERT?5:3, (VERT?140:136)*U, 60*U, 700, TH.display, sc.highlight);
+  const lh=fit.size*1.08;
+  const bh=blockHeight(fit.lines, lh);
+  const hasSub=!!sc.subtext;
+  const baseY = H/2 - bh/2 + fit.size*0.34 - (hasSub? (VERT?50*U:40*U) : 0) - (VERT?40*U:0);
+  // scale punch-in
+  const sp=eob(seg(t,0.05,0.7));
+  ctx.save();
+  const s=lerp(1.12,1,clamp(sp));
+  ctx.translate(cx, H/2); ctx.scale(s,s); ctx.translate(-cx, -H/2);
+  drawKinetic(fit.lines, cx, baseY, fit.size, lh, t, {align:'center', delay:0.1, stagger:0.06, dur:0.5, exit});
+  if(hasSub){
+    const sf=fitText(sc.subtext, VERT? W-260*U : W*0.66, 2, (VERT?50:44)*U, 28*U, 500, TH.body, null);
+    const sy=baseY + bh + fit.size*0.95;
+    drawKinetic(sf.lines, cx, sy, sf.size, sf.size*1.2, t, {align:'center', delay:0.75, stagger:0.035, dur:0.5, exit, weight:500, fam:TH.body, color:TH.muted});
+  }
+  ctx.restore();
+}
+
+// ---------- main ----------
+window.init = async function(sb, w, h){
+  SB=sb; W=w; H=h; VERT = h>w; U = (VERT ? w/1080 : h/1080);
+  TH = THEMES[sb.theme] || THEMES.obsidian;
+  cv=document.getElementById('c'); cv.width=W; cv.height=H;
+  ctx=cv.getContext('2d', {alpha:false});
+  await Promise.all([
+    document.fonts.load('700 100px "Space Grotesk"'), document.fonts.load('600 100px "Space Grotesk"'),
+    document.fonts.load('700 100px "JetBrains Mono"'), document.fonts.load('600 40px "JetBrains Mono"'),
+    document.fonts.load('400 100px "Instrument Serif"'), document.fonts.load('500 40px "Inter"'),
+    document.fonts.load('600 40px "Inter"'), document.fonts.load('700 40px "Inter"')
+  ]);
+  await document.fonts.ready;
+  STARTS=[]; let acc=0;
+  SB.scenes.forEach(s=>{ STARTS.push(acc); acc+=s.duration; });
+  TOTAL=acc;
+  return TOTAL;
+};
+
+window.renderAt = function(T){
+  T=clamp(T,0,TOTAL);
+  drawBackground(T);
+  let i=SB.scenes.length-1;
+  for(let k=0;k<SB.scenes.length;k++){ if(T < STARTS[k]+SB.scenes[k].duration){ i=k; break; } }
+  const sc=SB.scenes[i], t=T-STARTS[i], d=sc.duration, isLast=(i===SB.scenes.length-1);
+  // scene entrance: slight push
+  ctx.save();
+  if(sc.type==='hook') drawHook(sc,t,d,isLast);
+  else if(sc.type==='beat') drawBeat(sc,t,d,isLast);
+  else if(sc.type==='punchline') drawPunch(sc,t,d,isLast);
+  else if(sc.type==='quote') drawQuote(sc,t,d);
+  else if(sc.type==='chart') drawChart(sc,t,d);
+  else if(sc.type==='bumper') drawBumper(sc,t,d);
+  ctx.restore();
+  // transition flash wipe between scenes
+  if(i>0 && t<0.32){
+    const p=t/0.32;
+    ctx.save();
+    ctx.globalAlpha=(1-p)*0.9;
+    ctx.fillStyle=TH.accent;
+    const ww=W*0.012;
+    const xx=lerp(-ww, W+ww, eo3(p)*0.5+p*0.5);
+    ctx.fillRect(xx, 0, ww, H);
+    ctx.restore();
+  }
+  drawChrome(T);
+  // fade in from black / fade out at end
+  const fin=1-eo3(seg(T,0,0.35));
+  const fout=eio(seg(T,TOTAL-0.45,0.45));
+  const fade=Math.max(fin*0.0, fout);
+  if(fade>0){ ctx.save(); ctx.globalAlpha=fade; ctx.fillStyle=TH.light?'#f4f0e8':'#000'; ctx.fillRect(0,0,W,H); ctx.restore(); }
+};
+</script></body></html>
